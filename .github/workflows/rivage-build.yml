@@ -1,0 +1,32 @@
+name: Rivage build (manual)
+# Builds UEVRBackend.dll only, on demand. No push/PR triggers: the UESDK token
+# secret must never reach code from someone else's pull request.
+on: workflow_dispatch
+permissions:
+  contents: read
+env:
+  BUILD_TYPE: Release
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+        with:
+          token: ${{ secrets.UESDK_PULLER }}
+          submodules: recursive
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Configure CMake
+        run: cmake -S ${{github.workspace}} -B ${{github.workspace}}/build -G "Visual Studio 18 2026" -A x64 -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}}
+
+      - name: Build
+        run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}} --target uevr
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@26f96dfa697d77e81fd5907df203aa23a56210a8
+        with:
+          name: uevr-backend
+          path: ${{github.workspace}}/build/bin/uevr/*
+          if-no-files-found: error
