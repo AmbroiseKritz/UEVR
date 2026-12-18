@@ -6816,6 +6816,49 @@ void VRRenderTargetManager_Base::pre_texture_hook_callback(safetyhook::Context& 
         }
 
         rtm->ui_target = out.texture;
+    } else if (rtm->is_ue57_texture_desc_call && ctx.r8 != 0 && !IsBadReadPtr((void*)ctx.r8, 0x40)) {
+        SPDLOG_INFO("Calling UE 5.7 command list version of texture create");
+
+        // FTextureRHIRef FRHICommandListBase::CreateTexture(const FRHITextureCreateDesc&):
+        // rcx = command list, rdx = hidden return slot, r8 = desc.
+        void* (*func)(uintptr_t command_list, FTexture2DRHIRef* out, uintptr_t desc) = (decltype(func))func_ptr;
+
+        // The desc carries our doubled stereo size; the UI texture wants the desktop size.
+        const auto scan_x = VR::get()->get_hmd_width() * 2;
+        const auto scan_y = VR::get()->get_hmd_height();
+
+        std::optional<int32_t> size_offset{};
+        int32_t old_width{};
+        int32_t old_height{};
+
+        for (auto i = 0; i < 0x100; i += 4) {
+            auto& x = *(int32_t*)(ctx.r8 + i);
+            auto& y = *(int32_t*)(ctx.r8 + i + 4);
+
+            if (x == scan_x && y == scan_y) {
+                SPDLOG_INFO("UE 5.7: Found render target width and height at offset: {:x}", i);
+                size_offset = i;
+                old_width = x;
+                old_height = y;
+                x = size.x;
+                y = size.y;
+                break;
+            }
+        }
+
+        func(ctx.rcx, &out, ctx.r8);
+
+        if (size_offset) {
+            *(int32_t*)(ctx.r8 + *size_offset) = old_width;
+            *(int32_t*)(ctx.r8 + *size_offset + 4) = old_height;
+        }
+
+        if (rtm->texture_hook_ref == nullptr || rtm->texture_hook_ref->texture == nullptr) {
+            SPDLOG_INFO("Had to set texture hook ref in pre texture hook!");
+            rtm->texture_hook_ref = (FTexture2DRHIRef*)ctx.rdx;
+        }
+
+        rtm->ui_target = out.texture;
     } else {
         SPDLOG_INFO("Calling E8 version of texture create");
         
@@ -7889,6 +7932,13 @@ bool VRRenderTargetManager_Base::allocate_render_target_texture(uintptr_t return
                                         next_call_is_not_the_right_one = true;
                                     }
                                 }
+                            } else if (utility::find_pattern_in_path((uint8_t*)fn, 30, false, "66 C7 43 34 00 FF")) {
+                                // UE 5.7's FRHITextureCreateDesc constructor writes the same 0xFF00 default as the
+                                // pattern below, but through rbx. Not followed into calls: the real create function
+                                // calls this constructor itself and must not be skipped with it.
+                                SPDLOG_INFO("Found UE 5.7 texture desc constructor (66 C7 43 34 00 FF), skipping this call!");
+                                this->is_ue57_texture_desc_call = true;
+                                next_call_is_not_the_right_one = true;
                             } else if (utility::find_pattern_in_path((uint8_t*)fn, 30, true, "66 41 C7 40 34 00 FF")) {
                                 SPDLOG_INFO("Found 66 41 C7 40 34 00 FF pattern within the function, skipping this call!");
                                 next_call_is_not_the_right_one = true;

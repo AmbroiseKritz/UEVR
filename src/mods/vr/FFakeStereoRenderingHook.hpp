@@ -146,6 +146,10 @@ protected:
     bool allocated_views{false};
     bool set_up_texture_hook{false};
     bool is_pre_texture_call_e8{false};
+    // UE 5.7: the call after "BufferedRT" first builds an FRHITextureCreateDesc (an inlined
+    // constructor, skipped), then creates the texture with a member function of the
+    // command list: (this = command list, hidden return = FTextureRHIRef*, desc).
+    bool is_ue57_texture_desc_call{false};
     bool is_using_texture_desc{false};
     bool is_version_greq_5_1{false};
     bool is_version_5_0_3{false};
