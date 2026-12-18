@@ -6851,10 +6851,22 @@ void VRRenderTargetManager_Base::pre_texture_hook_callback(safetyhook::Context& 
             SPDLOG_INFO("UE 5.7: desc+{:x} = {:x}", i, *(uintptr_t*)(ctx.r8 + i));
         }
 
-        FTexture2DRHIRef local_out{};
-        auto ret = func(ctx.rcx, &local_out, ctx.r8);
+        // The call returns an FRHITextureInitializer by value, far larger than a ref.
+        alignas(16) static uint8_t initializer[0x800]{};
+        memset(initializer, 0, sizeof(initializer));
 
-        SPDLOG_INFO("UE 5.7: returned {:x} (&local_out {:x}), local_out {:x}", (uintptr_t)ret, (uintptr_t)&local_out, (uintptr_t)local_out.texture);
+        FTexture2DRHIRef local_out{};
+
+        if (rtm->ue57_finalize_fn != 0) {
+            func(ctx.rcx, (FTexture2DRHIRef*)initializer, ctx.r8);
+
+            void* (*finalize)(void* initializer, FTexture2DRHIRef* out) = (decltype(finalize))rtm->ue57_finalize_fn;
+            finalize(initializer, &local_out);
+        } else {
+            SPDLOG_ERROR("UE 5.7: no finalize function, not creating the UI texture");
+        }
+
+        SPDLOG_INFO("UE 5.7: initializer[0] {:x}, finalized texture {:x}", *(uintptr_t*)initializer, (uintptr_t)local_out.texture);
 
         const auto game = (uintptr_t)utility::get_executable();
         const auto game_size = utility::get_module_size((HMODULE)game).value_or(0);
@@ -6873,9 +6885,11 @@ void VRRenderTargetManager_Base::pre_texture_hook_callback(safetyhook::Context& 
             *(int32_t*)(ctx.r8 + *size_offset + 4) = old_height;
         }
 
-        if (rtm->texture_hook_ref == nullptr || rtm->texture_hook_ref->texture == nullptr) {
-            SPDLOG_INFO("Had to set texture hook ref in pre texture hook!");
-            rtm->texture_hook_ref = (FTexture2DRHIRef*)ctx.rdx;
+        // The game's own finished ref lives on its stack, filled by the finalize call
+        // the post hook now runs after.
+        if (rtm->ue57_out_rsp_offset >= 0) {
+            rtm->texture_hook_ref = (FTexture2DRHIRef*)(ctx.rsp + rtm->ue57_out_rsp_offset);
+            rtm->texture_hook_ref->texture = nullptr;
         }
 
         rtm->ui_target = out.texture;
@@ -7992,7 +8006,42 @@ bool VRRenderTargetManager_Base::allocate_render_target_texture(uintptr_t return
                     }
 
                     if (is_call && !next_call_is_not_the_right_one) {
-                        const auto post_call = (uintptr_t)ip + decoded->Length;
+                        auto post_call = (uintptr_t)ip + decoded->Length;
+
+                        if (this->is_ue57_texture_desc_call) {
+                            // Expect: lea rdx, [rsp+X]; lea rcx, [...]; call Finalize
+                            auto scan_ip = post_call;
+
+                            for (auto i = 0; i < 4; ++i) {
+                                const auto next = utility::decode_one((uint8_t*)scan_ip);
+
+                                if (!next) {
+                                    break;
+                                }
+
+                                const auto b = (uint8_t*)scan_ip;
+
+                                if (b[0] == 0x48 && b[1] == 0x8D && b[2] == 0x54 && b[3] == 0x24) {
+                                    this->ue57_out_rsp_offset = (int32_t)b[4];
+                                } else if (b[0] == 0x48 && b[1] == 0x8D && b[2] == 0x94 && b[3] == 0x24) {
+                                    this->ue57_out_rsp_offset = *(int32_t*)(b + 4);
+                                } else if (b[0] == 0xE8) {
+                                    this->ue57_finalize_fn = utility::calculate_absolute(scan_ip + 1);
+                                    post_call = scan_ip + next->Length;
+                                    break;
+                                }
+
+                                scan_ip += next->Length;
+                            }
+
+                            SPDLOG_INFO("UE 5.7: finalize at {:x}, out at rsp+{:x}, post hook moved to {:x}",
+                                this->ue57_finalize_fn, this->ue57_out_rsp_offset, post_call);
+
+                            if (this->ue57_finalize_fn == 0 || this->ue57_out_rsp_offset < 0) {
+                                SPDLOG_ERROR("UE 5.7: could not find the texture initializer finalize call!");
+                            }
+                        }
+
                         SPDLOG_INFO("AllocateRenderTargetTexture post_call: {:x}, rel {:x}", post_call, post_call - (uintptr_t)*utility::get_module_within((void*)post_call));
 
                         if (*(uint8_t*)ip == 0xE8) {

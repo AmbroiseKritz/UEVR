@@ -150,6 +150,11 @@ protected:
     // constructor, skipped), then creates the texture with a member function of the
     // command list: (this = command list, hidden return = FTextureRHIRef*, desc).
     bool is_ue57_texture_desc_call{false};
+    // UE 5.7: the hooked call fills an FRHITextureInitializer, and the texture only
+    // exists after the game finalizes it in the very next call. Its address, and where
+    // (relative to rsp at the hooked call) the game keeps the finished FTextureRHIRef.
+    uintptr_t ue57_finalize_fn{0};
+    int32_t ue57_out_rsp_offset{-1};
     bool is_using_texture_desc{false};
     bool is_version_greq_5_1{false};
     bool is_version_5_0_3{false};
