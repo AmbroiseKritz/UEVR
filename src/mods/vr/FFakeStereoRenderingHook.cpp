@@ -6846,7 +6846,27 @@ void VRRenderTargetManager_Base::pre_texture_hook_callback(safetyhook::Context& 
             }
         }
 
-        func(ctx.rcx, &out, ctx.r8);
+        SPDLOG_INFO("UE 5.7: rcx {:x} rdx {:x} r8 {:x} rsp {:x}", ctx.rcx, ctx.rdx, ctx.r8, ctx.rsp);
+        for (auto i = 0; i < 0x80; i += 8) {
+            SPDLOG_INFO("UE 5.7: desc+{:x} = {:x}", i, *(uintptr_t*)(ctx.r8 + i));
+        }
+
+        FTexture2DRHIRef local_out{};
+        auto ret = func(ctx.rcx, &local_out, ctx.r8);
+
+        SPDLOG_INFO("UE 5.7: returned {:x} (&local_out {:x}), local_out {:x}", (uintptr_t)ret, (uintptr_t)&local_out, (uintptr_t)local_out.texture);
+
+        const auto game = (uintptr_t)utility::get_executable();
+        const auto game_size = utility::get_module_size((HMODULE)game).value_or(0);
+        const auto t = (uintptr_t)local_out.texture;
+
+        if (t == 0 || IsBadReadPtr((void*)t, sizeof(void*)) || (t >= game && t < game + game_size)) {
+            SPDLOG_ERROR("UE 5.7: texture create returned an implausible pointer {:x}, not using it", t);
+            out.texture = nullptr;
+        } else {
+            SPDLOG_INFO("UE 5.7: texture vtable {:x}", *(uintptr_t*)t);
+            out.texture = local_out.texture;
+        }
 
         if (size_offset) {
             *(int32_t*)(ctx.r8 + *size_offset) = old_width;
