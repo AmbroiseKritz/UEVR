@@ -4606,6 +4606,13 @@ bool FFakeStereoRenderingHook::attempt_runtime_inject_stereo() {
 }
 
 bool FFakeStereoRenderingHook::is_stereo_enabled(FFakeStereoRendering* stereo) {
+    const auto r = is_stereo_enabled_inner(stereo);
+    ++stereo_diag::is_stereo;
+    if (r) ++stereo_diag::is_stereo_true;
+    return r;
+}
+
+bool FFakeStereoRenderingHook::is_stereo_enabled_inner(FFakeStereoRendering* stereo) {
 #ifdef FFAKE_STEREO_RENDERING_LOG_ALL_CALLS
     SPDLOG_INFO("is stereo enabled called!");
 #else
@@ -4684,6 +4691,7 @@ bool FFakeStereoRenderingHook::is_stereo_enabled(FFakeStereoRendering* stereo) {
 }
 
 void FFakeStereoRenderingHook::adjust_view_rect(FFakeStereoRendering* stereo, int32_t index, int* x, int* y, uint32_t* w, uint32_t* h) {
+    ++stereo_diag::adjust[std::clamp(index, 0, 2)];
 #ifdef FFAKE_STEREO_RENDERING_LOG_ALL_CALLS
     SPDLOG_INFO("adjust view rect called! {}", index);
     SPDLOG_INFO(" x: {}, y: {}, w: {}, h: {}", *x, *y, *w, *h);
@@ -4746,6 +4754,7 @@ __forceinline void FFakeStereoRenderingHook::calculate_stereo_view_offset(
     FFakeStereoRendering* stereo, const int32_t view_index, Rotator<float>* view_rotation, 
     const float world_to_meters, Vector3f* view_location)
 {
+    ++stereo_diag::offset[std::clamp(view_index, 0, 2)];
 #ifdef FFAKE_STEREO_RENDERING_LOG_ALL_CALLS
     SPDLOG_INFO("calculate stereo view offset called! {}", view_index);
 #else
@@ -5055,6 +5064,7 @@ __forceinline void FFakeStereoRenderingHook::calculate_stereo_view_offset(
 }
 
 __forceinline Matrix4x4f* FFakeStereoRenderingHook::calculate_stereo_projection_matrix(FFakeStereoRendering* stereo, Matrix4x4f* out, const int32_t view_index) {
+    ++stereo_diag::proj[std::clamp(view_index, 0, 2)];
 #ifdef FFAKE_STEREO_RENDERING_LOG_ALL_CALLS
     SPDLOG_INFO("calculate stereo projection matrix called! {} from {:x}", view_index, (uintptr_t)_ReturnAddress() - (uintptr_t)utility::get_module_within((uintptr_t)_ReturnAddress()).value_or(nullptr));
 #else
@@ -5203,6 +5213,7 @@ __forceinline Matrix4x4f* FFakeStereoRenderingHook::calculate_stereo_projection_
 __forceinline void FFakeStereoRenderingHook::render_texture_render_thread(FFakeStereoRendering* stereo, FRHICommandListImmediate* rhi_command_list,
     FRHITexture2D* backbuffer, FRHITexture2D* src_texture, double window_size) 
 {
+    ++stereo_diag::render_tex;
     if (!g_framework->is_game_data_intialized()) {
         return;
     }
@@ -5337,6 +5348,14 @@ void FFakeStereoRenderingHook::init_canvas(FFakeStereoRendering* stereo, sdk::FS
 }
 
 uint32_t FFakeStereoRenderingHook::get_desired_number_of_views_hook(FFakeStereoRendering* stereo, bool is_stereo_enabled) {
+    const auto r = get_desired_number_of_views_inner(stereo, is_stereo_enabled);
+    ++stereo_diag::views;
+    if (is_stereo_enabled) ++stereo_diag::views_arg_true;
+    if (r == 2) ++stereo_diag::views_two;
+    return r;
+}
+
+uint32_t FFakeStereoRenderingHook::get_desired_number_of_views_inner(FFakeStereoRendering* stereo, bool is_stereo_enabled) {
 #ifdef FFAKE_STEREO_RENDERING_LOG_ALL_CALLS
     SPDLOG_INFO("get desired number of views hook called!");
 #else
@@ -5397,6 +5416,13 @@ EStereoscopicPass FFakeStereoRenderingHook::get_view_pass_for_index_hook(FFakeSt
 }
 
 IStereoRenderTargetManager* FFakeStereoRenderingHook::get_render_target_manager_hook(FFakeStereoRendering* stereo) {
+    const auto r = get_render_target_manager_inner(stereo);
+    ++stereo_diag::get_rtm;
+    if (r == nullptr) ++stereo_diag::get_rtm_null;
+    return r;
+}
+
+IStereoRenderTargetManager* FFakeStereoRenderingHook::get_render_target_manager_inner(FFakeStereoRendering* stereo) {
 #ifdef FFAKE_STEREO_RENDERING_LOG_ALL_CALLS
     SPDLOG_INFO("get render target manager hook called!");
 #else
@@ -6185,6 +6211,7 @@ void VRRenderTargetManager_Base::update_viewport(bool use_separate_rt, const sdk
 }
 
 void VRRenderTargetManager_Base::calculate_render_target_size(const sdk::FViewport& viewport, uint32_t& x, uint32_t& y) {
+    ++stereo_diag::calc_size;
     SPDLOG_INFO_ONCE("VRRenderTargetManager_Base::calculate_render_target_size called!");
 
 #ifdef FFAKE_STEREO_RENDERING_LOG_ALL_CALLS
@@ -6204,6 +6231,13 @@ void VRRenderTargetManager_Base::calculate_render_target_size(const sdk::FViewpo
 }
 
 bool VRRenderTargetManager_Base::need_reallocate_view_target(const sdk::FViewport& Viewport) {
+    const auto r = need_reallocate_view_target_inner(Viewport);
+    ++stereo_diag::realloc_calls;
+    if (r) ++stereo_diag::realloc_true;
+    return r;
+}
+
+bool VRRenderTargetManager_Base::need_reallocate_view_target_inner(const sdk::FViewport& Viewport) {
     SPDLOG_INFO_ONCE("VRRenderTargetManager_Base::need_reallocate_view_target called!");
 
     if (!g_framework->is_game_data_intialized()) {
@@ -8184,6 +8218,7 @@ bool VRRenderTargetManager_Base::allocate_render_target_texture(uintptr_t return
 bool VRRenderTargetManager::AllocateRenderTargetTexture(uint32_t Index, uint32_t SizeX, uint32_t SizeY, uint8_t Format, uint32_t NumMips,
     ETextureCreateFlags Flags, ETextureCreateFlags TargetableTextureFlags, FTexture2DRHIRef& OutTargetableTexture,
     FTexture2DRHIRef& OutShaderResourceTexture, uint32_t NumSamples) {
+    ++stereo_diag::alloc_rt;
     // So, what's happening here is instead of using this method
     // to actually create our textures, we are going to
     // get the return address, scan forward for the next call instruction

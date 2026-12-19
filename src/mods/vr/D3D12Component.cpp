@@ -80,6 +80,25 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
                 (uintptr_t)ui, ui != nullptr ? (uintptr_t)ui->get_native_resource() : 0,
                 rb.Width, rb.Height, (int)rb.Format, vr->is_extreme_compatibility_mode_enabled());
 
+            {
+                namespace sd = stereo_diag;
+                const auto rt = vr->get_runtime();
+                int activity = -2;
+                if (rt != nullptr && rt->is_openvr() && vr->get_hmd() != nullptr) {
+                    activity = (int)vr->get_hmd()->GetTrackedDeviceActivityLevel(::vr::k_unTrackedDeviceIndex_Hmd);
+                }
+                SPDLOG_INFO("[diag] hmd_active {} ready {} activity {} | is_stereo {}/{} true | views {} (arg true {}, ret 2 {}) | adjust {}/{}/{} offset {}/{}/{} proj {}/{}/{} | rtm {} (null {}) calc_size {} realloc {}/{} alloc_rt {} render_tex {}",
+                    vr->is_hmd_active(), rt != nullptr && rt->ready(), activity,
+                    sd::is_stereo.exchange(0), sd::is_stereo_true.exchange(0),
+                    sd::views.exchange(0), sd::views_arg_true.exchange(0), sd::views_two.exchange(0),
+                    sd::adjust[0].exchange(0), sd::adjust[1].exchange(0), sd::adjust[2].exchange(0),
+                    sd::offset[0].exchange(0), sd::offset[1].exchange(0), sd::offset[2].exchange(0),
+                    sd::proj[0].exchange(0), sd::proj[1].exchange(0), sd::proj[2].exchange(0),
+                    sd::get_rtm.exchange(0), sd::get_rtm_null.exchange(0), sd::calc_size.exchange(0),
+                    sd::realloc_true.exchange(0), sd::realloc_calls.exchange(0),
+                    sd::alloc_rt.exchange(0), sd::render_tex.exchange(0));
+            }
+
             if (backbuffer != nullptr) {
                 const auto d = backbuffer->GetDesc();
                 SPDLOG_INFO("[diag] ue_rt native desc {}x{} fmt {} flags {:x}", d.Width, d.Height, (int)d.Format, (uint32_t)d.Flags);

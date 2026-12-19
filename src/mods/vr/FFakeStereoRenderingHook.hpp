@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <array>
+#include <atomic>
 
 #include <SafetyHook.hpp>
 
@@ -20,6 +21,13 @@
 #include "IXRTrackingSystemHook.hpp"
 
 #include "Mod.hpp"
+
+// Diagnostic counters (UE 5.7 port): how often the engine calls each stereo hook.
+namespace stereo_diag {
+inline std::atomic<uint32_t> is_stereo{0}, is_stereo_true{0}, views{0}, views_two{0}, views_arg_true{0};
+inline std::atomic<uint32_t> adjust[3]{}, offset[3]{}, proj[3]{};
+inline std::atomic<uint32_t> alloc_rt{0}, realloc_calls{0}, realloc_true{0}, render_tex{0}, calc_size{0}, get_rtm{0}, get_rtm_null{0};
+}
 
 struct FRHICommandListImmediate;
 struct VRRenderTargetManager_418;
@@ -54,6 +62,7 @@ public:
 
     void calculate_render_target_size(const sdk::FViewport& viewport, uint32_t& x, uint32_t& y);
     bool need_reallocate_view_target(const sdk::FViewport& Viewport);
+    bool need_reallocate_view_target_inner(const sdk::FViewport& Viewport);
     bool need_reallocate_depth_texture(const void* DepthTarget);
 
 public:
@@ -422,6 +431,7 @@ private:
     
     // IStereoRendering
     static bool is_stereo_enabled(FFakeStereoRendering* stereo);
+    static bool is_stereo_enabled_inner(FFakeStereoRendering* stereo);
     static void adjust_view_rect(FFakeStereoRendering* stereo, int32_t index, int* x, int* y, uint32_t* w, uint32_t* h);
     static void calculate_stereo_view_offset(FFakeStereoRendering* stereo, const int32_t view_index, Rotator<float>* view_rotation,
         const float world_to_meters, Vector3f* view_location);
@@ -430,6 +440,8 @@ private:
         FRHITexture2D* backbuffer, FRHITexture2D* src_texture, double window_size);
     static void init_canvas(FFakeStereoRendering* stereo, sdk::FSceneView* view, UCanvas* canvas);
     static uint32_t get_desired_number_of_views_hook(FFakeStereoRendering* stereo, bool is_stereo_enabled);
+    static uint32_t get_desired_number_of_views_inner(FFakeStereoRendering* stereo, bool is_stereo_enabled);
+    static IStereoRenderTargetManager* get_render_target_manager_inner(FFakeStereoRendering* stereo);
     static EStereoscopicPass get_view_pass_for_index_hook(FFakeStereoRendering* stereo, bool stereo_requested, int32_t view_index);
 
     static IStereoRenderTargetManager* get_render_target_manager_hook(FFakeStereoRendering* stereo);
