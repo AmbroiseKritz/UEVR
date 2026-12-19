@@ -1,3 +1,4 @@
+#include <chrono>
 #include <d3dcompiler.h>
 
 #include <openvr.h>
@@ -60,6 +61,30 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
     if (FAILED(swapchain->GetBuffer(swapchain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&real_backbuffer)))) {
         spdlog::error("[VR] Failed to get real back buffer.");
         return vr::VRCompositorError_None;
+    }
+
+    // Diagnostic (UE 5.7 port): which texture is being sent to the headset.
+    {
+        static auto last_log = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
+
+        if (now - last_log >= std::chrono::seconds(2)) {
+            last_log = now;
+
+            const auto rtm = VR::get()->m_fake_stereo_hook->get_render_target_manager();
+            const auto ui = rtm->get_ui_target();
+            const auto rb = real_backbuffer->GetDesc();
+            SPDLOG_INFO("[diag] frame {} ue_rt {:x} native {:x} ui {:x} ui_native {:x} backbuffer {}x{} fmt {} extreme {}",
+                vr->m_render_frame_count,
+                (uintptr_t)ue4_texture, (uintptr_t)backbuffer.Get(),
+                (uintptr_t)ui, ui != nullptr ? (uintptr_t)ui->get_native_resource() : 0,
+                rb.Width, rb.Height, (int)rb.Format, vr->is_extreme_compatibility_mode_enabled());
+
+            if (backbuffer != nullptr) {
+                const auto d = backbuffer->GetDesc();
+                SPDLOG_INFO("[diag] ue_rt native desc {}x{} fmt {} flags {:x}", d.Width, d.Height, (int)d.Format, (uint32_t)d.Flags);
+            }
+        }
     }
 
     if (vr->is_extreme_compatibility_mode_enabled()) {
