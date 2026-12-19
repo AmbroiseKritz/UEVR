@@ -6877,6 +6877,16 @@ void VRRenderTargetManager_Base::pre_texture_hook_callback(safetyhook::Context& 
             out.texture = nullptr;
         } else {
             SPDLOG_INFO("UE 5.7: texture vtable {:x}", *(uintptr_t*)t);
+
+            // FRHIResource keeps its count in the low 30 bits of the int at +8, and is
+            // freed when it reaches zero. UEVR holds this texture by a raw pointer and the
+            // game releases references it never took once the UI target is swapped into
+            // Slate, so hold two of our own for as long as the process lives.
+            auto refs = (volatile long*)(t + 8);
+            const auto before = *refs & 0x3fffffff;
+            _InterlockedExchangeAdd(refs, 2);
+            SPDLOG_INFO("UE 5.7: UI texture refcount {} -> {}", before, *refs & 0x3fffffff);
+
             out.texture = local_out.texture;
         }
 
