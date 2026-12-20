@@ -143,6 +143,31 @@ struct PixelProbe {
 };
 
 PixelProbe g_probe{};
+
+// Diagnostic A/B switches, flipped from outside the game: a file of that name in UEVR's
+// persistent dir turns it on. Re-read every 2 s.
+struct DiagToggles {
+    bool one_tex{false}, no_pose{false}, sync{false};
+    std::chrono::steady_clock::time_point last{};
+
+    void poll() {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last < std::chrono::seconds(2)) {
+            return;
+        }
+        last = now;
+        const auto dir = Framework::get_persistent_dir();
+        const auto has = [&](const char* n) { return GetFileAttributesW((dir / n).wstring().c_str()) != INVALID_FILE_ATTRIBUTES; };
+        const bool a = has("diag_one_tex"), b = has("diag_no_pose"), c = has("diag_sync");
+        if (a != one_tex || b != no_pose || c != sync) {
+            spdlog::info("[diag] toggles one_tex {} no_pose {} sync {}", a, b, c);
+        }
+        one_tex = a; no_pose = b; sync = c;
+    }
+
+    vr::EVRSubmitFlags flags() const { return no_pose ? vr::Submit_Default : vr::Submit_TextureWithPose; }
+};
+DiagToggles g_diag{};
 }
 
 vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
@@ -644,7 +669,7 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
             };
             const auto left_bounds = vr::VRTextureBounds_t{runtime->view_bounds[0][0], runtime->view_bounds[0][2],
                                                            runtime->view_bounds[0][1], runtime->view_bounds[0][3]};
-            auto e = vr::VRCompositor()->Submit(vr::Eye_Left, &left_eye, &left_bounds, vr::EVRSubmitFlags::Submit_TextureWithPose);
+            auto e = vr::VRCompositor()->Submit(vr::Eye_Left, &left_eye, &left_bounds, g_diag.flags());
 
             if (e != vr::VRCompositorError_None) {
                 spdlog::error("[VR] VRCompositor failed to submit left eye: {}", (int)e);
@@ -731,9 +756,13 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
         if (runtime->is_openvr()) {
             auto openvr = vr->get_runtime<runtimes::OpenVR>();
             const auto submit_pose = openvr->get_pose_for_submit();
+            g_diag.poll();
 
             if (!is_afr) {
                 m_openvr.copy_left(backbuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+                if (g_diag.sync) {
+                    m_openvr.get_left().commands.wait(1000);
+                }
 
                 vr::D3D12TextureData_t left {
                     m_openvr.get_left().texture.Get(),
@@ -747,7 +776,7 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
                 };
                 const auto left_bounds = vr::VRTextureBounds_t{runtime->view_bounds[0][0], runtime->view_bounds[0][2],
                                                                runtime->view_bounds[0][1], runtime->view_bounds[0][3]};
-                auto e = vr::VRCompositor()->Submit(vr::Eye_Left, &left_eye, &left_bounds, vr::EVRSubmitFlags::Submit_TextureWithPose);
+                auto e = vr::VRCompositor()->Submit(vr::Eye_Left, &left_eye, &left_bounds, g_diag.flags());
 
                 if (e != vr::VRCompositorError_None) {
                     spdlog::error("[VR] VRCompositor failed to submit left eye: {}", (int)e);
@@ -765,6 +794,10 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
                 m_openvr.copy_left_to_right(backbuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
             }
 
+            if (g_diag.sync) {
+                m_openvr.get_right().commands.wait(1000);
+            }
+
             vr::D3D12TextureData_t right {
                 m_openvr.get_right().texture.Get(),
                 command_queue,
@@ -777,7 +810,7 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
             };
             const auto right_bounds = vr::VRTextureBounds_t{runtime->view_bounds[1][0], runtime->view_bounds[1][2],
                                                             runtime->view_bounds[1][1], runtime->view_bounds[1][3]};
-            auto e = vr::VRCompositor()->Submit(vr::Eye_Right, &right_eye, &right_bounds, vr::EVRSubmitFlags::Submit_TextureWithPose);
+            auto e = vr::VRCompositor()->Submit(vr::Eye_Right, &right_eye, &right_bounds, g_diag.flags());
             runtime->frame_synced = false;
 
             if (e != vr::VRCompositorError_None) {
@@ -814,7 +847,11 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
                 }
             }
 
-            ++m_openvr.texture_counter;
+            if (g_diag.one_tex) {
+                m_openvr.texture_counter = 0;
+            } else {
+                ++m_openvr.texture_counter;
+            }
         }
     }
 
