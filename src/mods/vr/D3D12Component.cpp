@@ -36,7 +36,7 @@ struct PixelProbe {
     static constexpr UINT SLOT = 4096; // bytes per row slot, placement-aligned
 
     d3d12::CommandContext ctx{};
-    ComPtr<ID3D12Resource> buf{};
+    Microsoft::WRL::ComPtr<ID3D12Resource> buf{};
     bool tried{false};
     bool ok{false};
 
