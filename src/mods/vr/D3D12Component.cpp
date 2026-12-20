@@ -1,3 +1,5 @@
+#include <array>
+#include <algorithm>
 #include <chrono>
 #include <d3dcompiler.h>
 
@@ -25,6 +27,124 @@ constexpr auto ENGINE_SRC_DEPTH = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOUR
 constexpr auto ENGINE_SRC_COLOR = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
 namespace vrmod {
+
+namespace {
+// Diagnostic (UE 5.7 port): read one row of pixels back from a texture, to tell
+// whether the image UEVR hands to the runtime changes from frame to frame.
+struct PixelProbe {
+    static constexpr UINT W = 256;
+    static constexpr UINT SLOT = 4096; // bytes per row slot, placement-aligned
+
+    d3d12::CommandContext ctx{};
+    ComPtr<ID3D12Resource> buf{};
+    bool tried{false};
+    bool ok{false};
+
+    bool init(ID3D12Device* device) {
+        if (tried) {
+            return ok;
+        }
+        tried = true;
+        if (!ctx.setup(L"Pixel Probe")) {
+            return false;
+        }
+        D3D12_HEAP_PROPERTIES hp{};
+        hp.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        d.Width = SLOT * 4;
+        d.Height = 1;
+        d.DepthOrArraySize = 1;
+        d.MipLevels = 1;
+        d.SampleDesc.Count = 1;
+        d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buf)))) {
+            spdlog::error("[diag] probe: readback buffer failed");
+            return false;
+        }
+        ok = true;
+        return true;
+    }
+
+    // Records a copy of W pixels at (x, y) of src into slot i. Returns false if it cannot.
+    bool add(UINT i, ID3D12Resource* src, D3D12_RESOURCE_STATES state, UINT x, UINT y) {
+        if (src == nullptr) {
+            return false;
+        }
+        const auto desc = src->GetDesc();
+        if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Width < W || desc.SampleDesc.Count != 1) {
+            return false;
+        }
+        x = std::min<UINT>(x, (UINT)desc.Width - W);
+        y = std::min<UINT>(y, desc.Height - 1);
+
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition.pResource = src;
+        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        b.Transition.StateBefore = state;
+        b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        if (state != D3D12_RESOURCE_STATE_COPY_SOURCE) {
+            ctx.cmd_list->ResourceBarrier(1, &b);
+        }
+
+        D3D12_TEXTURE_COPY_LOCATION dst{};
+        dst.pResource = buf.Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint.Offset = (UINT64)SLOT * i;
+        dst.PlacedFootprint.Footprint.Format = desc.Format;
+        dst.PlacedFootprint.Footprint.Width = W;
+        dst.PlacedFootprint.Footprint.Height = 1;
+        dst.PlacedFootprint.Footprint.Depth = 1;
+        dst.PlacedFootprint.Footprint.RowPitch = SLOT;
+
+        D3D12_TEXTURE_COPY_LOCATION srcl{};
+        srcl.pResource = src;
+        srcl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        srcl.SubresourceIndex = 0;
+
+        D3D12_BOX box{x, y, 0, x + W, y + 1, 1};
+        ctx.cmd_list->CopyTextureRegion(&dst, 0, 0, 0, &srcl, &box);
+
+        if (state != D3D12_RESOURCE_STATE_COPY_SOURCE) {
+            std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+            ctx.cmd_list->ResourceBarrier(1, &b);
+        }
+        ctx.has_commands = true;
+        return true;
+    }
+
+    // Runs the copies and returns a hash per slot (0 if the slot was not recorded).
+    std::array<uint64_t, 4> run(const std::array<bool, 4>& used, std::array<uint32_t, 4>& first_px) {
+        std::array<uint64_t, 4> out{};
+        ctx.execute();
+        ctx.wait(500);
+        uint8_t* p = nullptr;
+        D3D12_RANGE r{0, (SIZE_T)SLOT * 4};
+        if (FAILED(buf->Map(0, &r, (void**)&p)) || p == nullptr) {
+            return out;
+        }
+        for (UINT i = 0; i < 4; ++i) {
+            if (!used[i]) {
+                continue;
+            }
+            uint64_t h = 1469598103934665603ull;
+            const auto row = p + (size_t)SLOT * i;
+            for (UINT k = 0; k < W * 4; ++k) {
+                h = (h ^ row[k]) * 1099511628211ull;
+            }
+            out[i] = h;
+            first_px[i] = *(uint32_t*)(row + (W / 2) * 4);
+        }
+        D3D12_RANGE none{0, 0};
+        buf->Unmap(0, &none);
+        return out;
+    }
+};
+
+PixelProbe g_probe{};
+}
+
 vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
     if (m_force_reset || m_last_afr_state != vr->is_using_afr()) {
         if (!setup()) {
@@ -665,6 +785,33 @@ vr::EVRCompositorError D3D12Component::on_frame(VR* vr) {
                 return e;
             } else {
                 vr->m_submitted = true;
+            }
+
+            // Diagnostic: does the image handed to SteamVR change? Every 2 s, one pixel row of
+            // the game's image (centre of the left eye) and of the left eye texture just submitted.
+            {
+                static auto last_probe = std::chrono::steady_clock::now();
+                const auto now = std::chrono::steady_clock::now();
+
+                if (now - last_probe >= std::chrono::seconds(2) && g_probe.init(device)) {
+                    last_probe = now;
+                    std::array<bool, 4> used{};
+                    std::array<uint32_t, 4> px{};
+                    const auto bb = backbuffer.Get();
+                    const auto bbd = bb != nullptr ? bb->GetDesc() : D3D12_RESOURCE_DESC{};
+                    const auto left = m_openvr.get_left().texture.Get();
+                    const auto ld = left != nullptr ? left->GetDesc() : D3D12_RESOURCE_DESC{};
+                    const auto mid_x = vr->is_extreme_compatibility_mode_enabled() ? (UINT)(bbd.Width / 2) : (UINT)(bbd.Width / 4);
+
+                    used[0] = g_probe.add(0, bb, D3D12_RESOURCE_STATE_RENDER_TARGET, mid_x > 128 ? mid_x - 128 : 0, bbd.Height / 2);
+                    used[1] = g_probe.add(1, left, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, ld.Width / 2 > 128 ? (UINT)(ld.Width / 2 - 128) : 0, ld.Height / 2);
+                    used[2] = g_probe.add(2, real_backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, 
+                        (UINT)(real_backbuffer->GetDesc().Width / 2 - 128), real_backbuffer->GetDesc().Height / 2);
+
+                    const auto h = g_probe.run(used, px);
+                    SPDLOG_INFO("[probe] frame {} game_rt {:016x} ({:08x}) submitted_left[{}] {:016x} ({:08x}) {:x} window {:016x} ({:08x})",
+                        vr->m_render_frame_count, h[0], px[0], (m_openvr.texture_counter) % 3, h[1], px[1], (uintptr_t)left, h[2], px[2]);
+                }
             }
 
             ++m_openvr.texture_counter;
